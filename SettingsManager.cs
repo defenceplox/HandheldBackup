@@ -10,8 +10,18 @@ public class AppSettings
     // Map of system identifier -> relative default save path on media
     public Dictionary<string, string>? DefaultSavePaths { get; set; }
 
-    // Map of media root (e.g., "E:\\") -> system key (e.g., "NintendoDS")
+    // Map of media root (e.g., "E:\") -> system key (e.g., "NintendoDS")
     public Dictionary<string, string>? MediaAssignments { get; set; }
+
+    // Auto-assignment options
+    public bool AutoAssignByVolumeLabel { get; set; }
+    public bool AutoAssignByMarkers { get; set; }
+
+    // Marker filename -> system key
+    public Dictionary<string, string>? MarkerRules { get; set; }
+
+    // Volume label substring -> system key
+    public Dictionary<string, string>? VolumeLabelRules { get; set; }
 }
 
 public static class SettingsManager
@@ -58,6 +68,23 @@ public static class SettingsManager
             { "GameBoy", "" }
         };
         s.MediaAssignments = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        s.AutoAssignByVolumeLabel = true;
+        s.AutoAssignByMarkers = true;
+
+        s.MarkerRules = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "TTMENU.DAT", "NintendoDS" }
+        };
+
+        s.VolumeLabelRules = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "NDS", "NintendoDS" },
+            { "DS", "NintendoDS" },
+            { "DSI", "NintendoDS" },
+            { "GBA", "GameBoyAdvance" }
+        };
+
         return s;
     }
 
@@ -89,13 +116,31 @@ public static class SettingsManager
         catch { }
     }
 
-    // Get assigned system for a specific media root (e.g., "E:\\")
+    private static string NormalizeRoot(string mediaRoot)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(mediaRoot)) return mediaRoot ?? string.Empty;
+            var root = Path.GetPathRoot(mediaRoot);
+            return string.IsNullOrEmpty(root) ? mediaRoot : root;
+        }
+        catch { return mediaRoot ?? string.Empty; }
+    }
+
+    // Get assigned system for a specific media root (e.g., "E:\")
     public static string? GetAssignedSystemForRoot(string mediaRoot)
     {
         try
         {
             var s = Load();
-            if (s.MediaAssignments != null && s.MediaAssignments.TryGetValue(mediaRoot, out var sys))
+            if (s.MediaAssignments == null) return null;
+            var key = NormalizeRoot(mediaRoot);
+            if (s.MediaAssignments.TryGetValue(key, out var sys))
+                return string.IsNullOrWhiteSpace(sys) ? null : sys;
+
+            // Also try a trimmed key without trailing separators
+            var altKey = key.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (s.MediaAssignments.TryGetValue(altKey, out sys))
                 return string.IsNullOrWhiteSpace(sys) ? null : sys;
         }
         catch { }
@@ -111,19 +156,66 @@ public static class SettingsManager
             if (s.MediaAssignments == null)
                 s.MediaAssignments = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+            var key = NormalizeRoot(mediaRoot);
+
             if (string.IsNullOrWhiteSpace(systemKey))
             {
                 // remove assignment
-                if (s.MediaAssignments.ContainsKey(mediaRoot))
-                    s.MediaAssignments.Remove(mediaRoot);
+                if (s.MediaAssignments.ContainsKey(key))
+                    s.MediaAssignments.Remove(key);
+
+                // also remove alt key form
+                var altKey = key.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (s.MediaAssignments.ContainsKey(altKey))
+                    s.MediaAssignments.Remove(altKey);
             }
             else
             {
-                s.MediaAssignments[mediaRoot] = systemKey!;
+                s.MediaAssignments[key] = systemKey!;
             }
 
             Save(s);
         }
         catch { }
+    }
+
+    public static bool GetAutoAssignByVolumeLabel()
+    {
+        try { return Load().AutoAssignByVolumeLabel; } catch { return true; }
+    }
+
+    public static void SetAutoAssignByVolumeLabel(bool v)
+    {
+        try { var s = Load(); s.AutoAssignByVolumeLabel = v; Save(s); } catch { }
+    }
+
+    public static bool GetAutoAssignByMarkers()
+    {
+        try { return Load().AutoAssignByMarkers; } catch { return true; }
+    }
+
+    public static void SetAutoAssignByMarkers(bool v)
+    {
+        try { var s = Load(); s.AutoAssignByMarkers = v; Save(s); } catch { }
+    }
+
+    public static Dictionary<string, string> GetMarkerRules()
+    {
+        try { var s = Load(); return s.MarkerRules ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); } catch { return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); }
+    }
+
+    public static void SetMarkerRules(Dictionary<string, string> rules)
+    {
+        try { var s = Load(); s.MarkerRules = new Dictionary<string, string>(rules, StringComparer.OrdinalIgnoreCase); Save(s); } catch { }
+    }
+
+    public static Dictionary<string, string> GetVolumeLabelRules()
+    {
+        try { var s = Load(); return s.VolumeLabelRules ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); } catch { return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); }
+    }
+
+    public static void SetVolumeLabelRules(Dictionary<string, string> rules)
+    {
+        try { var s = Load(); s.VolumeLabelRules = new Dictionary<string, string>(rules, StringComparer.OrdinalIgnoreCase); Save(s); } catch { }
     }
 }

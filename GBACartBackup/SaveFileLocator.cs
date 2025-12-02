@@ -31,16 +31,28 @@ namespace GBACartBackup
         /// </summary>
         public static SystemType ParseSystemType(string? systemTypeString)
         {
-            return systemTypeString?.ToLower() switch
+            if (string.IsNullOrWhiteSpace(systemTypeString))
+                return SystemType.Unknown;
+
+            // Normalize: lower-case, remove spaces, hyphens and underscores
+            var normalized = new string(systemTypeString.ToLower().Where(c => !char.IsWhiteSpace(c) && c != '-' && c != '_').ToArray());
+
+            return normalized switch
             {
-                "game boy advance" => SystemType.GameBoyAdvance,
-                "nintendo ds" => SystemType.NintendoDS,
-                "game boy color" => SystemType.GameBoyColor,
-                "game boy" => SystemType.GameBoy,
-                "nintendo 64" => SystemType.Nintendo64,
+                "gameboyadvance" => SystemType.GameBoyAdvance,
+                "gba" => SystemType.GameBoyAdvance,
+                "nintendods" => SystemType.NintendoDS,
+                "nds" => SystemType.NintendoDS,
+                "nintendodsi" => SystemType.NintendoDS,
+                "dsi" => SystemType.NintendoDS,
+                "gameboycolor" => SystemType.GameBoyColor,
+                "gbc" => SystemType.GameBoyColor,
+                "gameboy" => SystemType.GameBoy,
+                "nintendo64" => SystemType.Nintendo64,
+                "n64" => SystemType.Nintendo64,
                 "snes" => SystemType.SNES,
                 "nes" => SystemType.NES,
-                "ps vita" => SystemType.PSVita,
+                "psvita" => SystemType.PSVita,
                 "psp" => SystemType.PSP,
                 "switch" => SystemType.Switch,
                 _ => SystemType.Unknown
@@ -78,10 +90,61 @@ namespace GBACartBackup
             }
         }
 
+        private static string? FindConfiguredDirectory(string rootPath, string relPath)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(relPath)) return null;
+
+                // Try direct combine first
+                var cfgPath = Path.Combine(rootPath, relPath);
+                if (Directory.Exists(cfgPath)) return cfgPath;
+
+                // Normalize separators and relative path
+                var relNormalized = relPath.TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    .Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar)
+                    .TrimEnd(Path.DirectorySeparatorChar);
+
+                // Search all directories and find one whose relative path ends with the configured relative path (case-insensitive)
+                foreach (var dir in Directory.EnumerateDirectories(rootPath, "*", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        var rel = Path.GetRelativePath(rootPath, dir)
+                            .Replace(Path.AltDirectorySeparatorChar, Path.DirectorySeparatorChar)
+                            .TrimEnd(Path.DirectorySeparatorChar);
+
+                        if (rel.EndsWith(relNormalized, StringComparison.OrdinalIgnoreCase))
+                            return dir;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            return null;
+        }
+
+        private static IEnumerable<string> SearchConfiguredRelativeRecursive(string rootPath, string relPath, string[] patterns)
+        {
+            var results = new List<string>();
+            try
+            {
+                var cfgDir = FindConfiguredDirectory(rootPath, relPath);
+                if (string.IsNullOrEmpty(cfgDir)) return results;
+                foreach (var p in patterns)
+                {
+                    results.AddRange(Directory.GetFiles(cfgDir, p, SearchOption.AllDirectories));
+                }
+            }
+            catch { }
+            return results;
+        }
+
         /// <summary>
         /// Nintendo DS saves - typically .sav files in root or /Saves folder
         /// Also checks for flashcart structures (TTMENU.DAT, etc)
-        /// This version also consults user-configured default save paths from settings.
+        /// This version also consults user-configured default save paths from settings and searches recursively.
         /// </summary>
         private static string[] FindDSSaves(string rootPath)
         {
@@ -89,19 +152,15 @@ namespace GBACartBackup
 
             try
             {
-                // Check user-configured default path first (relative to root)
+                // Prefer user-configured default path if it yields results
                 try
                 {
                     var configured = SettingsManager.GetDefaultSavePathFor("NintendoDS");
                     if (!string.IsNullOrWhiteSpace(configured))
                     {
-                        var cfgPath = Path.Combine(rootPath, configured);
-                        if (Directory.Exists(cfgPath))
-                        {
-                            results.AddRange(Directory.GetFiles(cfgPath, "*.sav", SearchOption.TopDirectoryOnly));
-                            results.AddRange(Directory.GetFiles(cfgPath, "*.dsv", SearchOption.TopDirectoryOnly));
-                            results.AddRange(Directory.GetFiles(cfgPath, "*.nds", SearchOption.TopDirectoryOnly));
-                        }
+                        var cfgResults = SearchConfiguredRelativeRecursive(rootPath, configured, new[] { "*.sav", "*.dsv", "*.nds" }).ToList();
+                        if (cfgResults.Count > 0)
+                            return cfgResults.Distinct().ToArray();
                     }
                 }
                 catch { }
@@ -111,22 +170,25 @@ namespace GBACartBackup
                 results.AddRange(Directory.GetFiles(rootPath, "*.dsv", SearchOption.TopDirectoryOnly));
                 results.AddRange(Directory.GetFiles(rootPath, "*.nds", SearchOption.TopDirectoryOnly));
 
-                // Check for common DS flashcart folders
+                // Check for common DS flashcart folders (top-level)
                 var savesDirs = new[] { "Saves", "saves", "SAVES", "roms", "ROMS", "games", "GAMES" };
                 foreach (var dir in savesDirs)
                 {
                     var path = Path.Combine(rootPath, dir);
                     if (Directory.Exists(path))
                     {
-                        results.AddRange(Directory.GetFiles(path, "*.sav", SearchOption.TopDirectoryOnly));
-                        results.AddRange(Directory.GetFiles(path, "*.dsv", SearchOption.TopDirectoryOnly));
+                        results.AddRange(Directory.GetFiles(path, "*.sav", SearchOption.AllDirectories));
+                        results.AddRange(Directory.GetFiles(path, "*.dsv", SearchOption.AllDirectories));
                     }
                 }
 
-                // Check for TTMENU.DAT and related flashcart files
+                // Check for TTMENU.DAT and related flashcart file presence
                 var ttmenuPath = Path.Combine(rootPath, "TTMENU.DAT");
                 if (File.Exists(ttmenuPath))
                     results.Add(ttmenuPath);
+
+                // Fallback: recursive search for .sav
+                results.AddRange(Directory.GetFiles(rootPath, "*.sav", SearchOption.AllDirectories));
             }
             catch { }
 
@@ -135,6 +197,7 @@ namespace GBACartBackup
 
         /// <summary>
         /// Game Boy Advance saves - typically .sav files in /SAVEGAME or root
+        /// This version will also check configured default path recursively.
         /// </summary>
         private static string[] FindGBASaves(string rootPath)
         {
@@ -142,16 +205,28 @@ namespace GBACartBackup
 
             try
             {
-                // Check SAVEGAME folder first
-                var savegameDir = Path.Combine(rootPath, "SAVEGAME");
-                if (Directory.Exists(savegameDir))
+                // Prefer configured path
+                try
                 {
-                    results.AddRange(Directory.GetFiles(savegameDir, "*.sav", SearchOption.TopDirectoryOnly));
+                    var configured = SettingsManager.GetDefaultSavePathFor("GameBoyAdvance");
+                    if (!string.IsNullOrWhiteSpace(configured))
+                    {
+                        var cfg = SearchConfiguredRelativeRecursive(rootPath, configured, new[] { "*.sav", "*.srm" });
+                        if (cfg.Any()) return cfg.Distinct().ToArray();
+                    }
                 }
+                catch { }
 
-                // Check root
+                // Check common SAVEGAME folder
+                var savegameDir = Path.Combine(rootPath, "SAVEGAME");
+                if (Directory.Exists(savegameDir)) results.AddRange(Directory.GetFiles(savegameDir, "*.sav", SearchOption.TopDirectoryOnly));
+
+                // Root
                 results.AddRange(Directory.GetFiles(rootPath, "*.sav", SearchOption.TopDirectoryOnly));
                 results.AddRange(Directory.GetFiles(rootPath, "*.srm", SearchOption.TopDirectoryOnly));
+
+                // Fallback recursive
+                results.AddRange(Directory.GetFiles(rootPath, "*.sav", SearchOption.AllDirectories));
             }
             catch { }
 
@@ -167,7 +242,6 @@ namespace GBACartBackup
 
             try
             {
-                // PS Vita AppData location
                 var appDataDirs = new[] { "ux0:app", "ux0:user", "ur0:app", "app", "user", "APP" };
                 foreach (var dir in appDataDirs)
                 {
@@ -179,7 +253,6 @@ namespace GBACartBackup
                     }
                 }
 
-                // Check for VPK files (game packages)
                 results.AddRange(Directory.GetFiles(rootPath, "*.vpk", SearchOption.AllDirectories));
             }
             catch { }
@@ -200,14 +273,9 @@ namespace GBACartBackup
                 foreach (var dir in savedataDirs)
                 {
                     var path = Path.Combine(rootPath, dir);
-                    if (Directory.Exists(path))
-                    {
-                        results.AddRange(Directory.GetFiles(path, "*.*", SearchOption.AllDirectories)
-                            .Where(f => IsSaveFile(f)));
-                    }
+                    if (Directory.Exists(path)) results.AddRange(Directory.GetFiles(path, "*.*", SearchOption.AllDirectories).Where(f => IsSaveFile(f)));
                 }
 
-                // Direct .sav, .psv files
                 results.AddRange(Directory.GetFiles(rootPath, "*.sav", SearchOption.TopDirectoryOnly));
                 results.AddRange(Directory.GetFiles(rootPath, "*.psv", SearchOption.TopDirectoryOnly));
             }

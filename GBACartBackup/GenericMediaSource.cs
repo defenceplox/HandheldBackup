@@ -8,7 +8,7 @@ namespace GBACartBackup
     {
         private readonly string? root;
         private readonly string? label;
-        private readonly SaveFileLocator.SystemType systemType;
+        private SaveFileLocator.SystemType systemType;
 
         public GenericMediaSource() 
         {
@@ -65,7 +65,7 @@ namespace GBACartBackup
 
                 // Prefer a specific drive letter (E:) when present, as many users' cards mount there
                 var preferredLetter = "E:";
-                var preferred = drives.FirstOrDefault(d => string.Equals(Path.GetPathRoot(d.RootDirectory.FullName)?.TrimEnd('\\'), preferredLetter, StringComparison.OrdinalIgnoreCase));
+                var preferred = drives.FirstOrDefault(d => string.Equals(Path.GetPathRoot(d.RootDirectory.FullName)?.TrimEnd(Path.DirectorySeparatorChar), preferredLetter, StringComparison.OrdinalIgnoreCase));
                 if (preferred != null)
                 {
                     try { return preferred.RootDirectory.FullName; } catch { }
@@ -101,6 +101,22 @@ namespace GBACartBackup
                 {
                     return SaveFileLocator.FindSaveFiles(r, systemType);
                 }
+
+                // Try to determine from persisted assignments if available
+                try
+                {
+                    var assigned = SettingsManager.GetAssignedSystemForRoot(r);
+                    if (!string.IsNullOrEmpty(assigned))
+                    {
+                        var parsed = SaveFileLocator.ParseSystemType(assigned);
+                        if (parsed != SaveFileLocator.SystemType.Unknown)
+                        {
+                            systemType = parsed;
+                            return SaveFileLocator.FindSaveFiles(r, systemType);
+                        }
+                    }
+                }
+                catch { }
 
                 // Fallback: return top-level files
                 return Directory.GetFiles(r, "*.*", SearchOption.TopDirectoryOnly);
